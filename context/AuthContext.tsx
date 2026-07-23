@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -16,6 +17,7 @@ interface AuthContextValue {
   profile: Profile | null;
   grua: Grua | null;
   taller: Taller | null;
+  /** true mientras se resuelve la sesión inicial (getSession / recover) */
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (params: SignUpParams) => Promise<void>;
@@ -72,6 +74,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [grua, setGrua] = useState<Grua | null>(null);
   const [taller, setTaller] = useState<Taller | null>(null);
   const [loading, setLoading] = useState(true);
+  /**
+   * Generación de auth: se incrementa en signIn/signOut/eventos reales.
+   * Evita que un getSession() tardío pise una sesión recién creada.
+   */
+  const authGenRef = useRef(0);
+  const signingInRef = useRef(false);
 
   const loadRoleData = useCallback(async (userId: string, role: UserRole) => {
     if (role === 'grua') {
@@ -124,21 +132,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadRoleData]);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
-      setSession(currentSession);
-      if (currentSession?.user) {
-        refreshProfile().finally(() => setLoading(false));
-      } else {
-        setLoading(false);
+    let cancelled = false;
+    const initGen = authGenRef.current;
+
+    const bootstrap = async () => {
+      try {
+        const {
+          data: { session: currentSession },
+        } = await supabase.auth.getSession();
+
+        // Si hubo signIn/signOut mientras esperábamos, no pisar ese estado
+        if (cancelled || authGenRef.current !== initGen) return;
+
+        setSession(currentSession);
+        if (currentSession?.user) {
+          await refreshProfile();
+        } else {
+          setProfile(null);
+          setGrua(null);
+          setTaller(null);
+        }
+      } finally {
+        if (!cancelled && authGenRef.current === initGen) {
+          setLoading(false);
+        } else if (!cancelled) {
+          // Otra operación tomó el control; igual liberamos el gate de UI
+          setLoading(false);
+        }
       }
-    });
+    };
+
+    void bootstrap();
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      // INITIAL_SESSION lo resolvemos en bootstrap (getSession) para no duplicar
+      if (event === 'INITIAL_SESSION') return;
+
+      // Durante signIn explícito ya actualizamos sesión + perfil; evitamos carrera
+      if (signingInRef.current && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
+        return;
+      }
+
+      authGenRef.current += 1;
       setSession(nextSession);
       if (nextSession?.user) {
-        refreshProfile();
+        void refreshProfile();
       } else {
         setProfile(null);
         setGrua(null);
@@ -146,19 +186,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
   }, [refreshProfile]);
 
   const signIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email: normalizeEmail(email),
-      password,
-    });
-    if (error) throw new Error(friendlyAuthError(error.message));
+    // Invalida bootstrap getSession en curso
+    authGenRef.current += 1;
+    signingInRef.current = true;
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizeEmail(email),
+        password,
+      });
+      if (error) throw new Error(friendlyAuthError(error.message));
+      if (!data.session) {
+        throw new Error('No se pudo iniciar sesión. Intenta de nuevo.');
+      }
+
+      setSession(data.session);
+      await refreshProfile();
+    } finally {
+      signingInRef.current = false;
+      setLoading(false);
+    }
   };
 
   const signUp = async (params: SignUpParams) => {
     const email = normalizeEmail(params.email);
+    authGenRef.current += 1;
 
     const { data, error } = await supabase.auth.signUp({
       email,
@@ -216,11 +274,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     await refreshProfile();
+    setLoading(false);
   };
 
   const signOut = async () => {
+    authGenRef.current += 1;
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
+    setSession(null);
+    setProfile(null);
+    setGrua(null);
+    setTaller(null);
   };
 
   const value = useMemo(
