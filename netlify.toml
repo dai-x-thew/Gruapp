@@ -1,0 +1,10 @@
+[build]
+  command = "npx expo export -p web"
+  publish = "dist"
+
+# SPA: cualquier ruta no encontrada sirve index.html (200)
+# para que expo-router maneje el ruteo en el cliente.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
