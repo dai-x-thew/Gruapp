@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { Text, View } from 'react-native';
 
 export type MapMarker = {
@@ -21,12 +21,14 @@ type OsmMapProps = {
 };
 
 function buildHtml(
+  mapId: string,
   center: { lat: number; lng: number },
   zoom: number,
   markers: MapMarker[],
   selectable: boolean,
 ) {
   const markersJson = JSON.stringify(markers);
+  const safeMapId = JSON.stringify(mapId);
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -42,6 +44,7 @@ function buildHtml(
 <body>
   <div id="map"></div>
   <script>
+    const mapId = ${safeMapId};
     const center = [${center.lat}, ${center.lng}];
     const markers = ${markersJson};
     const selectable = ${selectable ? 'true' : 'false'};
@@ -75,8 +78,10 @@ function buildHtml(
         const lng = e.latlng.lng;
         if (pickMarker) map.removeLayer(pickMarker);
         pickMarker = L.marker([lat, lng]).addTo(map);
-        // Web: comunicar al padre del iframe (no hay ReactNativeWebView)
-        window.parent.postMessage(JSON.stringify({ type: 'select', lat: lat, lng: lng }), '*');
+        window.parent.postMessage(
+          JSON.stringify({ type: 'select', mapId: mapId, lat: lat, lng: lng }),
+          '*'
+        );
       });
     }
 
@@ -87,8 +92,8 @@ function buildHtml(
 }
 
 /**
- * Versión web de OsmMap: usa iframe + Leaflet/OSM (misma API que OsmMap.tsx).
- * Metro/Expo resuelve automáticamente este archivo en plataforma web.
+ * Versión web de OsmMap: iframe + Leaflet/OSM.
+ * Cada instancia filtra mensajes por mapId + event.source para no mezclar mapas.
  */
 export function OsmMap({
   center,
@@ -99,10 +104,17 @@ export function OsmMap({
   height = 220,
   className,
 }: OsmMapProps) {
+  const reactId = useId();
+  const mapId = useMemo(() => `osm-${reactId.replace(/:/g, '')}`, [reactId]);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
   const html = useMemo(
-    () => buildHtml(center, zoom, markers, selectable),
+    () => buildHtml(mapId, center, zoom, markers, selectable),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      mapId,
       center.lat,
       center.lng,
       zoom,
@@ -113,29 +125,38 @@ export function OsmMap({
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
+      // Solo mensajes de ESTE iframe
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       try {
         const raw = event.data;
         const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (data?.type === 'select' && typeof data.lat === 'number' && typeof data.lng === 'number') {
-          onSelect?.({ lat: data.lat, lng: data.lng });
+        if (
+          data?.type === 'select' &&
+          data?.mapId === mapId &&
+          typeof data.lat === 'number' &&
+          typeof data.lng === 'number'
+        ) {
+          onSelectRef.current?.({ lat: data.lat, lng: data.lng });
         }
       } catch {
-        // ignore malformed messages
+        // ignore
       }
     };
 
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [onSelect]);
+  }, [mapId]);
 
   return (
     <View
       className={`overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 ${className ?? ''}`}
       style={{ height }}
     >
-      {/* iframe nativo del navegador — evita react-native-webview en web */}
       <iframe
-        title="OpenStreetMap"
+        ref={iframeRef}
+        title={`OpenStreetMap-${mapId}`}
         srcDoc={html}
         style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
         sandbox="allow-scripts allow-same-origin"

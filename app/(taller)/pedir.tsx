@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -14,6 +13,7 @@ import { ScreenHeader } from '@/components/Card';
 import { LocationPicker, type PickedLocation } from '@/components/LocationPicker';
 import type { MapMarker } from '@/components/OsmMap';
 import { useAuth } from '@/context/AuthContext';
+import { showAlert } from '@/lib/alert';
 import { supabase } from '@/lib/supabase';
 import { estimatePrice, haversineKm } from '@/lib/utils';
 
@@ -31,6 +31,7 @@ export default function TallerPedirScreen() {
   const [ubicacionTaller, setUbicacionTaller] = useState<PickedLocation>(DEFAULT);
   const [loading, setLoading] = useState(false);
   const [savingTallerLoc, setSavingTallerLoc] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (taller?.lat != null && taller?.lng != null) {
@@ -45,6 +46,7 @@ export default function TallerPedirScreen() {
   const guardarUbicacionTaller = async () => {
     if (!taller) return;
     setSavingTallerLoc(true);
+    setFormError(null);
     try {
       const { error } = await supabase
         .from('talleres')
@@ -56,9 +58,11 @@ export default function TallerPedirScreen() {
         .eq('id', taller.id);
       if (error) throw error;
       await refreshProfile();
-      Alert.alert('Guardado', 'La ubicación de tu taller se actualizó en el mapa.');
+      showAlert('Guardado', 'La ubicación de tu taller se actualizó en el mapa.');
     } catch (e) {
-      Alert.alert('Error', e instanceof Error ? e.message : 'No se pudo guardar.');
+      const msg = e instanceof Error ? e.message : 'No se pudo guardar.';
+      setFormError(msg);
+      showAlert('Error', msg);
     } finally {
       setSavingTallerLoc(false);
     }
@@ -66,11 +70,15 @@ export default function TallerPedirScreen() {
 
   const handlePedir = async () => {
     if (!taller) {
-      Alert.alert('Error', 'No se encontró tu perfil de taller.');
+      const msg = 'No se encontró tu perfil de taller.';
+      setFormError(msg);
+      showAlert('Error', msg);
       return;
     }
     if (!clienteNombre.trim()) {
-      Alert.alert('Error', 'Ingresa el nombre del cliente.');
+      const msg = 'Ingresa el nombre del cliente.';
+      setFormError(msg);
+      showAlert('Error', msg);
       return;
     }
 
@@ -79,9 +87,9 @@ export default function TallerPedirScreen() {
     const distancia = haversineKm(origen.lat, origen.lng, destLat, destLng);
 
     setLoading(true);
+    setFormError(null);
     try {
-      // Asegura que el taller tenga coords actualizadas
-      await supabase
+      const { error: updateError } = await supabase
         .from('talleres')
         .update({
           lat: destLat,
@@ -89,6 +97,7 @@ export default function TallerPedirScreen() {
           direccion: ubicacionTaller.address,
         })
         .eq('id', taller.id);
+      if (updateError) throw updateError;
 
       const { data, error } = await supabase
         .from('solicitudes')
@@ -108,7 +117,7 @@ export default function TallerPedirScreen() {
 
       if (error) throw error;
 
-      Alert.alert(
+      showAlert(
         'Solicitud creada',
         `Referencia #${data.id.slice(0, 8)}. Una grúa la verá en pendientes.`,
         [{ text: 'Ver solicitudes', onPress: () => router.push('/(taller)') }],
@@ -117,24 +126,30 @@ export default function TallerPedirScreen() {
       setClienteNombre('');
       setClienteTelefono('');
     } catch (error) {
-      Alert.alert(
-        'Error',
-        error instanceof Error ? error.message : 'No se pudo crear la solicitud.',
-      );
+      const msg =
+        error instanceof Error ? error.message : 'No se pudo crear la solicitud.';
+      setFormError(msg);
+      showAlert('Error', msg);
     } finally {
       setLoading(false);
     }
   };
 
-  const tallerMarker: MapMarker[] = [
-    {
-      id: 'taller',
-      lat: ubicacionTaller.lat,
-      lng: ubicacionTaller.lng,
-      label: taller?.nombre_taller ?? 'Tu taller',
-      color: '#16a34a',
-    },
-  ];
+  const tallerMarker: MapMarker = {
+    id: 'taller-destino',
+    lat: ubicacionTaller.lat,
+    lng: ubicacionTaller.lng,
+    label: taller?.nombre_taller ?? 'Tu taller',
+    color: '#16a34a',
+  };
+
+  const origenMarker: MapMarker = {
+    id: 'origen-cliente',
+    lat: origen.lat,
+    lng: origen.lng,
+    label: 'Origen del vehículo',
+    color: '#f59e0b',
+  };
 
   return (
     <KeyboardAvoidingView
@@ -166,7 +181,7 @@ export default function TallerPedirScreen() {
           value={origen}
           onChange={setOrigen}
           autoLocate
-          extraMarkers={tallerMarker}
+          extraMarkers={[tallerMarker]}
           searchPlaceholder="Dirección donde está el vehículo"
           height={230}
         />
@@ -176,6 +191,7 @@ export default function TallerPedirScreen() {
           value={ubicacionTaller}
           onChange={setUbicacionTaller}
           autoLocate={false}
+          extraMarkers={[origenMarker]}
           searchPlaceholder="Buscar dirección del taller en OSM"
           height={220}
         />
@@ -194,6 +210,12 @@ export default function TallerPedirScreen() {
           </Text>
           <Text className="text-gray-500 text-sm">{ubicacionTaller.address}</Text>
         </View>
+
+        {formError ? (
+          <Text className="text-red-600 text-sm mb-3 bg-red-50 border border-red-100 rounded-xl p-3">
+            {formError}
+          </Text>
+        ) : null}
 
         <Button title="Crear solicitud referida" onPress={handlePedir} loading={loading} />
       </ScrollView>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -20,7 +20,7 @@ type LocationPickerProps = {
   label: string;
   value: PickedLocation;
   onChange: (next: PickedLocation) => void;
-  /** Markers extra (ej. talleres cercanos) */
+  /** Markers extra (ej. talleres cercanos / el otro punto) */
   extraMarkers?: MapMarker[];
   /** Pedir GPS al montar el componente */
   autoLocate?: boolean;
@@ -37,6 +37,8 @@ export function LocationPicker({
   height = 240,
   searchPlaceholder = 'Escribe una dirección…',
 }: LocationPickerProps) {
+  const reactId = useId();
+  const selectedMarkerId = `selected-${reactId.replace(/:/g, '')}`;
   const [query, setQuery] = useState(value.address);
   const [results, setResults] = useState<GeoResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -44,25 +46,24 @@ export function LocationPicker({
   const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didAutoLocate = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
-  const applyCoords = useCallback(
-    async (lat: number, lng: number, preferredLabel?: string) => {
-      let address = preferredLabel;
-      if (!address) {
-        try {
-          address = await reverseGeocode(lat, lng);
-        } catch {
-          address = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-        }
+  const applyCoords = useCallback(async (lat: number, lng: number, preferredLabel?: string) => {
+    let address = preferredLabel;
+    if (!address) {
+      try {
+        address = await reverseGeocode(lat, lng);
+      } catch {
+        address = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
       }
-      const next = { lat, lng, address };
-      onChange(next);
-      setQuery(address);
-      setResults([]);
-      setError(null);
-    },
-    [onChange],
-  );
+    }
+    const next = { lat, lng, address };
+    onChangeRef.current(next);
+    setQuery(address);
+    setResults([]);
+    setError(null);
+  }, []);
 
   const useGps = useCallback(async () => {
     setLocating(true);
@@ -84,7 +85,6 @@ export function LocationPicker({
   }, [autoLocate, useGps]);
 
   useEffect(() => {
-    // Mantener el texto sincronizado si el padre cambia value.address desde fuera
     if (value.address && value.address !== query && results.length === 0) {
       setQuery(value.address);
     }
@@ -118,13 +118,13 @@ export function LocationPicker({
 
   const markers: MapMarker[] = [
     {
-      id: 'selected',
+      id: selectedMarkerId,
       lat: value.lat,
       lng: value.lng,
       label: value.address || 'Seleccionado',
       color: '#2563eb',
     },
-    ...extraMarkers.filter((m) => m.id !== 'selected'),
+    ...extraMarkers.filter((m) => m.id !== selectedMarkerId),
   ];
 
   return (
