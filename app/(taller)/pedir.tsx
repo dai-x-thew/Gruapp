@@ -1,0 +1,202 @@
+import { useEffect, useState } from 'react';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { Button } from '@/components/Button';
+import { Input } from '@/components/Input';
+import { ScreenHeader } from '@/components/Card';
+import { LocationPicker, type PickedLocation } from '@/components/LocationPicker';
+import type { MapMarker } from '@/components/OsmMap';
+import { useAuth } from '@/context/AuthContext';
+import { supabase } from '@/lib/supabase';
+import { estimatePrice, haversineKm } from '@/lib/utils';
+
+const DEFAULT: PickedLocation = {
+  lat: 13.6929,
+  lng: -89.2182,
+  address: 'San Salvador, El Salvador',
+};
+
+export default function TallerPedirScreen() {
+  const { taller, refreshProfile } = useAuth();
+  const [clienteNombre, setClienteNombre] = useState('');
+  const [clienteTelefono, setClienteTelefono] = useState('');
+  const [origen, setOrigen] = useState<PickedLocation>(DEFAULT);
+  const [ubicacionTaller, setUbicacionTaller] = useState<PickedLocation>(DEFAULT);
+  const [loading, setLoading] = useState(false);
+  const [savingTallerLoc, setSavingTallerLoc] = useState(false);
+
+  useEffect(() => {
+    if (taller?.lat != null && taller?.lng != null) {
+      setUbicacionTaller({
+        lat: taller.lat,
+        lng: taller.lng,
+        address: taller.direccion ?? 'Ubicación del taller',
+      });
+    }
+  }, [taller]);
+
+  const guardarUbicacionTaller = async () => {
+    if (!taller) return;
+    setSavingTallerLoc(true);
+    try {
+      const { error } = await supabase
+        .from('talleres')
+        .update({
+          lat: ubicacionTaller.lat,
+          lng: ubicacionTaller.lng,
+          direccion: ubicacionTaller.address,
+        })
+        .eq('id', taller.id);
+      if (error) throw error;
+      await refreshProfile();
+      Alert.alert('Guardado', 'La ubicación de tu taller se actualizó en el mapa.');
+    } catch (e) {
+      Alert.alert('Error', e instanceof Error ? e.message : 'No se pudo guardar.');
+    } finally {
+      setSavingTallerLoc(false);
+    }
+  };
+
+  const handlePedir = async () => {
+    if (!taller) {
+      Alert.alert('Error', 'No se encontró tu perfil de taller.');
+      return;
+    }
+    if (!clienteNombre.trim()) {
+      Alert.alert('Error', 'Ingresa el nombre del cliente.');
+      return;
+    }
+
+    const destLat = ubicacionTaller.lat;
+    const destLng = ubicacionTaller.lng;
+    const distancia = haversineKm(origen.lat, origen.lng, destLat, destLng);
+
+    setLoading(true);
+    try {
+      // Asegura que el taller tenga coords actualizadas
+      await supabase
+        .from('talleres')
+        .update({
+          lat: destLat,
+          lng: destLng,
+          direccion: ubicacionTaller.address,
+        })
+        .eq('id', taller.id);
+
+      const { data, error } = await supabase
+        .from('solicitudes')
+        .insert({
+          taller_referente_id: taller.id,
+          taller_destino_id: taller.id,
+          cliente_nombre_externo: clienteNombre.trim(),
+          origen_lat: origen.lat,
+          origen_lng: origen.lng,
+          destino_lat: destLat,
+          destino_lng: destLng,
+          precio_total: estimatePrice(distancia),
+          estado: 'pendiente',
+        })
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      Alert.alert(
+        'Solicitud creada',
+        `Referencia #${data.id.slice(0, 8)}. Una grúa la verá en pendientes.`,
+        [{ text: 'Ver solicitudes', onPress: () => router.push('/(taller)') }],
+      );
+
+      setClienteNombre('');
+      setClienteTelefono('');
+    } catch (error) {
+      Alert.alert(
+        'Error',
+        error instanceof Error ? error.message : 'No se pudo crear la solicitud.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const tallerMarker: MapMarker[] = [
+    {
+      id: 'taller',
+      lat: ubicacionTaller.lat,
+      lng: ubicacionTaller.lng,
+      label: taller?.nombre_taller ?? 'Tu taller',
+      color: '#16a34a',
+    },
+  ];
+
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      className="flex-1 bg-gray-50"
+    >
+      <ScrollView contentContainerClassName="p-4 pb-10" keyboardShouldPersistTaps="handled">
+        <ScreenHeader
+          title="Pedir grúa para mi cliente"
+          subtitle="GPS + OpenStreetMap · destino = tu taller"
+        />
+
+        <Input
+          label="Nombre del cliente *"
+          value={clienteNombre}
+          onChangeText={setClienteNombre}
+          placeholder="Ej. Juan Pérez"
+        />
+        <Input
+          label="Teléfono del cliente"
+          value={clienteTelefono}
+          onChangeText={setClienteTelefono}
+          keyboardType="phone-pad"
+          placeholder="7000-0000"
+        />
+
+        <LocationPicker
+          label="Origen del vehículo del cliente"
+          value={origen}
+          onChange={setOrigen}
+          autoLocate
+          extraMarkers={tallerMarker}
+          searchPlaceholder="Dirección donde está el vehículo"
+          height={230}
+        />
+
+        <LocationPicker
+          label="Dirección / ubicación de tu taller (destino)"
+          value={ubicacionTaller}
+          onChange={setUbicacionTaller}
+          autoLocate={false}
+          searchPlaceholder="Buscar dirección del taller en OSM"
+          height={220}
+        />
+        <Button
+          title="Guardar ubicación del taller"
+          variant="secondary"
+          onPress={guardarUbicacionTaller}
+          loading={savingTallerLoc}
+          className="mb-6"
+        />
+
+        <View className="bg-white rounded-2xl p-4 border border-gray-100 mb-6">
+          <Text className="text-gray-500 text-sm">Resumen destino</Text>
+          <Text className="font-semibold text-gray-900 mt-1">
+            {taller?.nombre_taller ?? 'Tu taller'}
+          </Text>
+          <Text className="text-gray-500 text-sm">{ubicacionTaller.address}</Text>
+        </View>
+
+        <Button title="Crear solicitud referida" onPress={handlePedir} loading={loading} />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
