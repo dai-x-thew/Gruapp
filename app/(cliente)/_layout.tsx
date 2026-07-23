@@ -14,7 +14,10 @@ export default function ClienteLayout() {
         tabBarActiveTintColor: '#2563eb',
         tabBarInactiveTintColor: '#9ca3af',
         headerRight: () => (
-          <Pressable onPress={() => signOut().then(() => router.replace('/(auth)/login'))} className="mr-4">
+          <Pressable
+            onPress={() => signOut().then(() => router.replace('/(auth)/login'))}
+            className="mr-4"
+          >
             <Text className="text-brand-600 font-medium">Salir</Text>
           </Pressable>
         ),
@@ -23,9 +26,19 @@ export default function ClienteLayout() {
       <Tabs.Screen
         name="index"
         options={{
+          title: 'Inicio',
+          tabBarLabel: 'SOS',
+          headerTitle: `Hola, ${profile?.nombre ?? 'Cliente'}`,
+          tabBarIcon: ({ color, size }) => (
+            <MaterialCommunityIcons name="alarm-light" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="pedir"
+        options={{
           title: 'Pedir grúa',
           tabBarLabel: 'Pedir',
-          headerTitle: `Hola, ${profile?.nombre ?? 'Cliente'}`,
           tabBarIcon: ({ color, size }) => (
             <MaterialCommunityIcons name="tow-truck" size={size} color={color} />
           ),
