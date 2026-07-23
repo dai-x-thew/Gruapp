@@ -52,7 +52,7 @@ export function normalizeEmail(input: string): string {
 function friendlyAuthError(message: string): string {
   const m = message.toLowerCase();
   if (m.includes('already registered') || m.includes('already been registered')) {
-    return 'Ese usuario ya está registrado. Inicia sesión.';
+    return 'Este correo ya está registrado, intenta iniciar sesión.';
   }
   if (m.includes('rate limit')) {
     return 'Límite de correos alcanzado. Desactiva "Confirm email" en Supabase (Auth → Providers → Email) para el prototipo.';
@@ -166,6 +166,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (error) throw new Error(friendlyAuthError(error.message));
     if (!data.user) throw new Error('No se pudo crear la cuenta.');
+
+    // Supabase (con "Confirm email" desactivado o obfuscación): si el correo ya
+    // existe, signUp no falla pero devuelve user sin identities y sin session.
+    const identities = data.user.identities ?? [];
+    if (identities.length === 0) {
+      throw new Error('Este correo ya está registrado, intenta iniciar sesión.');
+    }
 
     // Sin confirmación de email, signUp ya devuelve sesión. Si no hay sesión
     // (p. ej. confirmación activada), intentamos iniciar sesión para poder
